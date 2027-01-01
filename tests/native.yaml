@@ -1,0 +1,47 @@
+# Compile/codegen fixture for the normal ESPHome addressable-light features.
+esphome:
+  name: realtek-led-native-test
+rtl87xx:
+  board: generic-rtl8720cf-2mb-896k
+logger:
+  baud_rate: 115200
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [realtek_spi_led_strip]
+power_supply:
+  - id: led_power
+    pin: PA14
+light:
+  - platform: realtek_spi_led_strip
+    id: strip
+    internal: true
+    num_leds: 25
+    pin: PA4
+    clock_pin: PA3
+    miso_pin: PA20
+    cs_pin: PA2
+    channel_colors: GRB
+    power_supply: led_power
+    color_correct: [1.0, 0.6, 1.0]
+    gamma_correct: 2.8
+    restore_mode: RESTORE_DEFAULT_OFF
+    default_transition_length: 500ms
+    effects:
+      - addressable_rainbow:
+      - pulse:
+      - addressable_lambda:
+          name: Pixel access
+          lambda: |-
+            it[0] = Color(255, 0, 0);
+            it.range(1, 5) = Color(0, 255, 0);
+            it[0].set_effect_data(42);
+  - platform: partition
+    name: Partition
+    segments:
+      - id: strip
+        from: 5
+        to: 24
+    effects:
+      - addressable_rainbow:
