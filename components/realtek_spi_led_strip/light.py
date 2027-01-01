@@ -13,15 +13,21 @@ Strip = ns.class_("RealtekSPILEDStrip", light.AddressableLight)
 def validate(config):
     if libretiny.get_libretiny_family() != FAMILY_RTL8720C:
         raise cv.Invalid("Only RTL8720C / AmebaZ2 is supported")
+    used_pins = set()
     for key, supported in (
         ("pin", (4, 9, 19)),
         ("clock_pin", (3, 8, 16)),
         ("miso_pin", (10, 20)),
-        ("cs_pin", (2, 7, 15)),
+        # CS is unused by the LED protocol. The SDK can reserve another PA
+        # pad as a placeholder; the GPIO schema checks board availability.
+        ("cs_pin", range(24)),
     ):
         if config[key]["number"] not in supported:
             choices = ", ".join(f"PA{pin}" for pin in supported)
             raise cv.Invalid(f"SPI0 {key} must be one of: {choices}", path=[key])
+        if config[key]["number"] in used_pins:
+            raise cv.Invalid("SPI0 pins must be distinct", path=[key])
+        used_pins.add(config[key]["number"])
         mode = config[key].get("mode", {})
         opposite = "output" if key == "miso_pin" else "input"
         if config[key].get("inverted", False) or any(
@@ -43,7 +49,7 @@ def validate(config):
 
 CONFIG_SCHEMA = cv.All(light.ADDRESSABLE_LIGHT_SCHEMA.extend({
     cv.GenerateID(CONF_OUTPUT_ID): cv.declare_id(Strip),
-    cv.Required(CONF_NUM_LEDS): cv.int_range(min=1, max=170),
+    cv.Required(CONF_NUM_LEDS): cv.int_range(min=1, max=682),
     cv.Required("pin"): pins.internal_gpio_output_pin_schema,
     cv.Required("clock_pin"): pins.internal_gpio_output_pin_schema,
     cv.Required("miso_pin"): pins.internal_gpio_input_pin_schema,

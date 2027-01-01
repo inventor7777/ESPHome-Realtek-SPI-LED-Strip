@@ -31,10 +31,23 @@ class SchemaTest(unittest.TestCase):
         with self.assertRaises(Invalid): self.scope["validate"](self.config)
     def test_all_pin_mappings(self):
         keys = ("pin", "clock_pin", "miso_pin", "cs_pin")
-        for values in product((4, 9, 19), (3, 8, 16), (10, 20), (2, 7, 15)):
+        for values in product((4, 9, 19), (3, 8, 16), (10, 20), range(24)):
             config = dict(self.config)
             config.update({key: {"number": value} for key, value in zip(keys, values)})
-            self.scope["validate"](config)
+            if len(set(values)) < 4:
+                with self.assertRaisesRegex(Invalid, "distinct"):
+                    self.scope["validate"](config)
+            else:
+                self.scope["validate"](config)
+    def test_eight_bit_symbols(self):
+        config = dict(self.config, bits_per_symbol=8, bit0=0xC0, bit1=0xF8)
+        config["cs_pin"] = {"number": 23}
+        self.scope["validate"](config)
+        for key in ("pin", "clock_pin", "miso_pin"):
+            invalid = dict(config)
+            invalid[key] = {"number": 23}
+            with self.assertRaises(Invalid):
+                self.scope["validate"](invalid)
     def test_pin_modes(self):
         for key in ("pin", "clock_pin", "miso_pin", "cs_pin"):
             for override in ({"inverted": True}, {"allow_other_uses": True}, *(
@@ -42,6 +55,7 @@ class SchemaTest(unittest.TestCase):
                 ("open_drain", "pullup", "pulldown", "analog", "output" if key == "miso_pin" else "input")
             )):
                 config = dict(self.config)
+                config["cs_pin"] = {"number": 23}
                 config[key] = dict(config[key], **override)
                 with self.subTest(key=key, override=override), self.assertRaises(Invalid):
                     self.scope["validate"](config)

@@ -27,6 +27,11 @@ RealtekSPILEDStrip::RealtekSPILEDStrip(uint16_t count) : count_(count) {
   if (effects_) memset(effects_, 0, count);
 }
 void RealtekSPILEDStrip::setup() {
+  if (count_ == 0 || count_ > MAX_LEDS) {
+    ESP_LOGE(TAG, "LED count must be between 1 and %u", MAX_LEDS);
+    mark_failed();
+    return;
+  }
   if (data_pin_ == 0xFF || clock_pin_ == 0xFF || miso_pin_ == 0xFF || cs_pin_ == 0xFF) {
     ESP_LOGE(TAG, "All four SPI0 pins must be configured");
     mark_failed();
@@ -34,6 +39,11 @@ void RealtekSPILEDStrip::setup() {
   }
   if (!pixels_ || !effects_ || !encoded_) {
     ESP_LOGE(TAG, "LED buffer allocation failed");
+    mark_failed();
+    return;
+  }
+  if (reinterpret_cast<uintptr_t>(encoded_) % 4 != 0) {
+    ESP_LOGE(TAG, "SPI DMA buffer must be four-byte aligned");
     mark_failed();
     return;
   }

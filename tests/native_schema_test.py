@@ -33,9 +33,17 @@ class NativeSchemaTest(unittest.TestCase):
     def test_native_features(self):
         self.validate(self.base)
 
+    def test_led_counts(self):
+        # The feature fixture's partition starts at pixel 5; count validation
+        # also needs to exercise a one-pixel strip without that partition.
+        base = self.base.split("  - platform: partition")[0]
+        for count in (1, 133, 170, 171, 216, 682):
+            with self.subTest(count=count):
+                self.validate(base.replace("num_leds: 25", f"num_leds: {count}"))
+
     def test_rejected_configurations(self):
         cases = [
-            ("num_leds: 25", "num_leds: 171", "170"),
+            ("num_leds: 25", "num_leds: 683", "682"),
             ("num_leds: 25", "num_leds: 0", "1"),
             ("channel_colors: GRB", "channel_colors: RGBW", "Unknown value"),
             ("channel_colors: GRB", "channel_colors: GRB\n    bit1: 0x7F", "high/low pulses"),
@@ -54,35 +62,61 @@ class NativeSchemaTest(unittest.TestCase):
 
     def test_pin_mappings_and_ownership(self):
         for key, old, choices in (("pin", 4, (4, 9, 19)), ("clock_pin", 3, (3, 8, 16)),
-                                  ("miso_pin", 20, (10, 20)), ("cs_pin", 2, (2, 7, 15))):
+                                  ("miso_pin", 20, (10, 20)), ("cs_pin", 2, (2, 7, 15, 17, 23))):
             for pin in choices:
                 with self.subTest(key=key, pin=pin):
                     text = self.base.replace(f"    {key}: PA{old}\n", f"    {key}: PA{pin}\n")
                     self.validate(text)
                     self.validate(text.replace("    pin: PA14\n", f"    pin: PA{pin}\n"), "multiple places")
             wrong = 3 if key != "clock_pin" else 4
-            self.validate(self.base.replace(f"    {key}: PA{old}\n", f"    {key}: PA{wrong}\n"), f"SPI0 {key} must be one of")
+            error = "distinct" if key == "cs_pin" else f"SPI0 {key} must be one of"
+            self.validate(self.base.replace(f"    {key}: PA{old}\n", f"    {key}: PA{wrong}\n"), error)
+
+    def test_cs_placeholder(self):
+        text = self.base.replace("cs_pin: PA2", "cs_pin: PA23")
+        text = text.replace("    pin: PA14\n", "    pin: PA2\n")
+        text = text.replace("num_leds: 25", "num_leds: 216")
+        text = text.replace("channel_colors: GRB", "channel_colors: RGB\n"
+                            "    spi_frequency: 7.5MHz\n    bits_per_symbol: 8\n"
+                            "    bit0: 0xC0\n    bit1: 0xF8")
+        self.validate(text)
+        self.validate(text.replace("cs_pin: PA23", "cs_pin: PA2"), "multiple places")
+        self.validate(text.replace("cs_pin: PA23", "cs_pin: PA24"), "Cannot resolve pin name")
 
     def test_pin_electrical_modes_and_nc(self):
-        for key, old in (("pin", 4), ("clock_pin", 3), ("miso_pin", 20), ("cs_pin", 2)):
+        base = self.base.replace("cs_pin: PA2", "cs_pin: PA23")
+        for key, old in (("pin", 4), ("clock_pin", 3), ("miso_pin", 20), ("cs_pin", 23)):
             for body, error in ((f"{{number: PA{old}, inverted: true}}", "inversion"),
                                 (f"{{number: PA{old}, allow_other_uses: true}}", "exclusive use"),
                                 (f"{{number: PA{old}, mode: {{input: true, output: true}}}}", ("electrical modes", "pin mode is not supported")),
                                 ("NC", "Cannot resolve pin name"), ("null", "pin")):
                 with self.subTest(key=key, body=body):
-                    self.validate(self.base.replace(f"    {key}: PA{old}\n", f"    {key}: {body}\n"), error)
+                    self.validate(base.replace(f"    {key}: PA{old}\n", f"    {key}: {body}\n"), error)
 
     def test_codegen_passes_pins(self):
         text = self.base.replace("pin: PA4\n", "pin: PA19\n").replace("clock_pin: PA3\n", "clock_pin: PA16\n")
         text = text.replace("miso_pin: PA20\n", "miso_pin: PA10\n").replace("cs_pin: PA2\n", "cs_pin: PA15\n")
-        with tempfile.TemporaryDirectory(prefix="realtek-led-codegen-") as tmp:
-            path = Path(tmp) / "test.yaml"
-            path.write_text(text)
-            result = subprocess.run([sys.executable, "-m", "esphome", "compile", "--only-generate", str(path)],
-                                    capture_output=True, text=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            main = (Path(tmp) / ".esphome/build/realtek-led-native-test/src/main.cpp").read_text()
-            self.assertIn("->set_pins(19, 16, 10, 15);", main)
+        cases = [(text, "->set_pins(19, 16, 10, 15);", 25)]
+        placeholder = self.base.replace("cs_pin: PA2", "cs_pin: PA23")
+        placeholder = placeholder.replace("channel_colors: GRB", "channel_colors: RGB\n"
+                                          "    spi_frequency: 7.5MHz\n    bits_per_symbol: 8\n"
+                                          "    bit0: 0xC0\n    bit1: 0xF8")
+        for count in (216, 682):
+            cases.append((placeholder.replace("num_leds: 25", f"num_leds: {count}"),
+                          "->set_pins(4, 3, 20, 23);", count))
+        for text, pin_call, count in cases:
+            with self.subTest(count=count), tempfile.TemporaryDirectory(prefix="realtek-led-codegen-") as tmp:
+                path = Path(tmp) / "test.yaml"
+                path.write_text(text)
+                result = subprocess.run([sys.executable, "-m", "esphome", "compile", "--only-generate", str(path)],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                main = (Path(tmp) / ".esphome/build/realtek-led-native-test/src/main.cpp").read_text()
+                self.assertIn(pin_call, main)
+                self.assertIn(f"realtek_spi_led_strip::RealtekSPILEDStrip({count})", main)
+                if count != 25:
+                    self.assertIn("->set_order(0, 1, 2);", main)
+                    self.assertIn("->set_timing(7500000, 8, 0xC0, 0xF8, 300);", main)
 
     def test_spi_exclusive(self):
         # Releases without a LibreTiny SPI hub reject this before final validation.
